@@ -1,129 +1,133 @@
-# DotaPick - Автопринятие матчей Dota 2, Telegram-бот и платформа исследования данных
+# DotaPick
 
-**DotaPick** - это VAC-безопасный инструмент, который автоматически обнаруживает и принимает найденный матч в Dota 2, мгновенно уведомляет игрока в Telegram (со скриншотом и удалённым управлением) и собирает структурированную телеметрию для **аналитики очередей, доджей (9/10) и статистического исследования игровой эффективности**.
+Утилита на Python для Dota 2: сама нажимает кнопку принятия матча, шлёт уведомление в Telegram и собирает статистику по поискам и сыгранным играм в локальную SQLite.
 
----
+Делал для себя, чтобы можно было отойти от компа во время поиска и не словить бан поиска, а заодно собрать нормальные данные по времени ожидания, доджам 9/10 и тому, как проседает винрейт на 3-4 игре подряд.
 
-## 1. Идея и архитектура проекта
+## Как это работает
 
-Обычные «кликеры» просто нажимают на экран и ничего не знают о контексте матча. **DotaPick** объединяет три уровня в единую систему:
+В память игры ничего не лезет и никаких инжектов нет, так что для VAC это безопасно:
 
-1. **Уровень компьютерного зрения и безопасного ввода (VAC-safe)**
-   - **Никакого чтения памяти процесса и инжекта DLL** - 100% безопасно для аккаунта.
-   - Гибридный детектор (`vision.py`): анализирует центральную область экрана (ROI) методом **HSV-сегментации + геометрической верификации** (работает на любом разрешении 1080p/1440p/4K и любом языке клиента EN/RU) + опциональный OpenCV Template Matching.
-   - Защита от ложных срабатываний: подтверждение на `N` последовательных кадрах (`confirm_frames = 2`), затем «человеческий» клик со случайным джиттером и естественной задержкой.
-
-2. **Уровень официальной телеметрии Valve (Game State Integration — GSI)**
-   - Локальный HTTP-сервер (`gsi.py`) принимает официальный JSON-поток от клиента Dota 2 (`gamestate_integration_dotapick.cfg`).
-   - Конечный автомат (`watcher.py`) отслеживает полный жизненный цикл:
-     `IN_QUEUE → MATCH_FOUND → ACCEPTED_WAIT_LOAD → HERO_SELECTION → IN_GAME → POST_GAME`.
-   - Автоматически распознаёт **доджи 9/10** (если игра не перешла в выбор героев) и привязывает каждую принятую очередь к реальному исходу матча (герой, K/D/A, GPM/XPM, победа/поражение).
-
-3. **Telegram-бот и аналитика / Data Research**
-   - Мгновенные уведомления в Telegram: «Игра найдена» (с обрезанным скриншотом), «Выбор героев начался — пора за ПК», «Додж 9/10», «Итоги матча».
-   - Интерактивные команды: `/status`, `/pause`, `/resume`, `/stats`.
-   - Реляционная БД **SQLite** (`queue_sessions`, `match_events`, `match_outcomes`, `detector_metrics`) + экспорт в **CSV** для Jupyter/Pandas.
-   - Встроенный **статистический движок** (`analytics.py`) и генератор **Markdown-отчётов + HTML/SVG-дашборда** (`reporting.py`).
+- **Поиск кнопки по экрану (`vision.py`, `input_ctrl.py`)** - берёт центральную область экрана и ищет зелёную кнопку `ACCEPT` / `ПРИНЯТЬ` по цвету в HSV и геометрии (если нужно, можно подкинуть свой шаблон для OpenCV). Работает на 1080p/1440p/4K и любом языке клиента. Чтобы не кликало по случайным зелёным окнам, кнопка должна появиться на двух кадрах подряд, после чего идёт клик с небольшой случайной задержкой и смещением.
+- **Dota 2 Game State Integration (`gsi.py`, `watcher.py`)** - поднимает локальный HTTP-сервер, куда сама Dota 2 шлёт JSON о текущем состоянии матча. Через GSI скрипт понимает, загрузились ли игроки в выбор героев или кто-то задоджил 9/10, а в конце матча записывает героя, K/D/A, GPM/XPM и исход.
+- **Telegram-бот (`telegram_bot.py`)** - присылает уведомление, когда нашлась игра (с обрезанным скриншотом), когда начался пик героев, если кто-то не принял 9/10, и короткую сводку после матча. Из чата работают команды `/status`, `/pause`, `/resume` и `/stats`.
+- **Аналитика (`storage.py`, `analytics.py`, `reporting.py`)** - всё складывается в SQLite (`queue_sessions`, `match_events`, `match_outcomes`, `detector_metrics`). Можно выгрузить CSV, открыть готовый ноутбук `notebooks/dotapick_research.ipynb` или сгенерировать HTML-отчёт с графиками.
 
 ```mermaid
 flowchart LR
-    Screen["Экран Dota 2"] --> CV["CV-детектор<br/>(HSV + Template)"]
-    CV --> FSM["Watcher FSM<br/>(watcher.py)"]
-    GSI["Dota 2 GSI<br/>(HTTP JSON)"] --> FSM
-    FSM --> Click["Safe Input<br/>(Jitter + Delay)"]
-    FSM --> TG["Telegram Bot<br/>(Алерты + /pause /stats)"]
-    FSM --> DB[("SQLite Telemetry<br/>4 таблицы")]
-    DB --> DS["Analytics Engine<br/>(Z-test, Welch t, Bootstrap)"]
-    DS --> Rep["Отчёты: MD, HTML+SVG, CSV"]
+    Screen[Экран Dota 2] --> CV[vision.py]
+    CV --> FSM[watcher.py]
+    GSI[Dota 2 GSI] --> FSM
+    FSM --> Click[input_ctrl.py]
+    FSM --> TG[Telegram]
+    FSM --> DB[(SQLite)]
+    DB --> Stats[analytics.py]
+    Stats --> Out[HTML / MD / CSV / ipynb]
 ```
 
----
+## Что считается в аналитике
 
-## 2. Связь с аналитикой и исследованием данных (Data Research)
+В `analytics.py` и в ноутбуке [notebooks/dotapick_research.ipynb](notebooks/dotapick_research.ipynb) проверяются несколько простых гипотез по накопленным матчам:
 
-Встроенный модуль `dotapick.analytics` позволяет проверять реальные исследовательские гипотезы на собственных данных:
+- **Долгий поиск vs винрейт** - падает ли процент побед, если игру искало дольше медианы (Z-тест для долей).
+- **Усталость за сессию** - как меняются винрейт, KDA и GPM на 1-2 игре по сравнению с 3+ игрой подряд.
+- **Прайм-тайм (18:00-23:00) vs остальное время** - насколько реально быстрее ищет вечером (t-тест Уэлча + 95% bootstrap доверительный интервал).
+- **Роли и доджи** - сравнение `Core` / `Support` / `All Roles` по времени поиска, частоте 9/10 и среднему GPM.
+- **Метрики детектора** - сколько миллисекунд занимает обработка кадра и какая средняя уверенность распознавания.
 
-| Гипотеза | Исследовательский вопрос | Статистический метод |
-|---|---|---|
-| **H1** | Влияет ли долгое ожидание в очереди на снижение винрейта? | Two-proportion Z-test (Short vs Long Queue) |
-| **H2** | Есть ли «кривая усталости» (Session Fatigue) на 3+ игре подряд? | Two-proportion Z-test (Игры 1–2 vs Игры 3+) + KDA/GPM по номеру игры |
-| **H3** | Насколько быстрее поиск в прайм-тайм (18:00–23:00)? | Welch's two-sample t-test + 95% Bootstrap CI |
-| **EDA** | Какая роль (Core / Support / All Roles) даёт лучший баланс скорости поиска и винрейта? | Группировка по часам, ролям и вероятности доджа 9/10 |
-| **CV Ops** | Насколько стабилен и быстр CV-детектор? | Распределение `frame_time_ms` и `confidence_score` |
+## Установка и настройка
 
----
+Требуется Python 3.11+.
 
-## 3. Быстрый старт
-
-### Установка
 ```bash
 pip install -e .
-# Для живого режима на рабочем столе (скриншоты + клики + OpenCV):
+# Для работы с экраном и мышкой на десктопе:
 pip install -e ".[desktop]"
+# Если нужны графики в Jupyter (matplotlib + scipy):
+pip install -e ".[viz]"
 ```
 
-### Настройка Telegram-бота
-1. Создайте бота через `@BotFather` и получите `BOT_TOKEN`.
-2. Узнайте свой `CHAT_ID` (например, через `@userinfobot`).
-3. Задайте переменные окружения:
+На Linux с Wayland (например, Fedora KDE) для скриншотов используется `spectacle` (на GNOME - `gnome-screenshot`, на Sway/Hyprland - `grim`), а для кликов нужен `ydotool`:
+
+```bash
+sudo dnf install ydotool
+systemctl --user enable --now ydotool
+```
+
+### Telegram
+
+1. Создайте бота через `@BotFather` и скопируйте токен.
+2. Узнайте свой `chat_id` (например, через `@userinfobot`).
+3. Скопируйте `config.example.yaml` в `config.yaml` (он в `.gitignore`) и впишите туда токен с `chat_id`, либо передайте через переменные окружения:
+
 ```bash
 export DOTAPICK_TELEGRAM_TOKEN="123456:ABC-DEF..."
 export DOTAPICK_TELEGRAM_CHAT_ID="987654321"
 ```
-4. Проверьте подключение:
+
+Проверка связи:
+
 ```bash
-python -m dotapick test-telegram
+PYTHONPATH=src python3 -m dotapick test-telegram
 ```
 
-### Подключение официального Dota 2 GSI
+### Dota 2 GSI
+
+Сгенерируйте конфиг прямо в папку с Dota 2 (нужная директория создастся сама):
+
 ```bash
-python -m dotapick gsi-config
-```
-Скопируйте созданный файл `gamestate_integration_dotapick.cfg` в папку:
-- **Windows:** `Steam/steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/`
-- **Linux:** `~/.local/share/Steam/steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/`
-
-### Запуск
-```bash
-# Боевой режим (отслеживание экрана + GSI + Telegram)
-python -m dotapick run
-
-# Безопасный тест без Dota 2 (dry-run с синтетическим кадром)
-python -m dotapick run --dry-run
-
-# Демо-пайплайн аналитики: генерация датасета за 60 дней + HTML-дашборд + MD + CSV
-python -m dotapick demo
-
-# Построение отчёта по вашей реальной БД
-python -m dotapick report
-
-# Обогащение данных из публичного OpenDota API (по вашему Steam32 account_id)
-python -m dotapick import-opendota 123456789 --limit 50
+# Linux Steam:
+PYTHONPATH=src python3 -m dotapick gsi-config -o ~/.local/share/Steam/steamapps/common/"dota 2 beta"/game/dota/cfg/gamestate_integration/gamestate_integration_dotapick.cfg
 ```
 
----
+На Windows путь обычно такой: `Steam\steamapps\common\dota 2 beta\game\dota\cfg\gamestate_integration\gamestate_integration_dotapick.cfg`.
 
-## 4. Структура репозитория
+## Команды
+
+```bash
+# Основной запуск (отслеживание экрана + GSI + Telegram)
+PYTHONPATH=src python3 -m dotapick run
+
+# Тестовый прогон на синтетическом кадре без запущенной доты
+PYTHONPATH=src python3 -m dotapick run --dry-run
+
+# Сгенерировать демо-базу за 60 дней и собрать HTML/MD/CSV отчёт
+PYTHONPATH=src python3 -m dotapick demo
+
+# Собрать отчёт по своей реальной базе
+PYTHONPATH=src python3 -m dotapick report
+
+# Подтянуть прошлые публичные матчи из OpenDota по Steam32 account_id
+PYTHONPATH=src python3 -m dotapick import-opendota 123456789 --limit 50
+```
+
+## Тесты
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+## Файлы проекта
 
 ```text
 DotaPick/
-├── config.example.yaml          # Пример конфигурации
-├── pyproject.toml               # Зависимости и точка входа CLI
+├── config.example.yaml
+├── pyproject.toml
 ├── notebooks/
-│   └── dotapick_research.ipynb  # Интерактивный Jupyter Notebook (EDA + гипотезы)
+│   └── dotapick_research.ipynb
 ├── src/dotapick/
-│   ├── config.py                # Pydantic-конфигурация + env-переменные
-│   ├── models.py                # Доменные модели и состояния FSM
-│   ├── storage.py               # SQLite-репозиторий телеметрии и экспорт CSV
-│   ├── vision.py                # CV-детектор кнопки ACCEPT (HSV + Template)
-│   ├── input_ctrl.py            # Безопасный кликер (Desktop + Dry-Run)
-│   ├── gsi.py                   # Локальный сервер Dota 2 Game State Integration
-│   ├── telegram_bot.py          # Telegram Bot API (алерты, скриншоты, команды)
-│   ├── watcher.py               # Главный конечный автомат (FSM)
-│   ├── analytics.py             # Статистический движок и проверка гипотез
-│   ├── reporting.py             # Генератор MD-отчёта и HTML/SVG-дашборда
-│   ├── simulator.py             # Генератор синтетической телеметрии + OpenDota
-│   └── cli.py                   # CLI-интерфейс
+│   ├── config.py        # загрузка yaml и env-переменных
+│   ├── models.py        # структуры данных и состояния FSM
+│   ├── storage.py       # работа с SQLite и экспорт в CSV
+│   ├── vision.py        # захват экрана и поиск кнопки ACCEPT
+│   ├── input_ctrl.py    # клики мышкой + dry-run
+│   ├── gsi.py           # локальный HTTP-приёмник Dota 2 GSI
+│   ├── telegram_bot.py  # отправка сообщений/скриншотов и polling команд
+│   ├── watcher.py       # основной цикл и переходы состояний
+│   ├── analytics.py     # расчёт метрик и стат. тестов
+│   ├── reporting.py     # генерация Markdown и HTML/SVG дашборда
+│   ├── simulator.py     # генератор синтетических данных + импорт OpenDota
+│   └── cli.py           # CLI-команды
 └── tests/
-    └── test_dotapick.py         # Модульные и интеграционные тесты
+    └── test_dotapick.py
 ```
