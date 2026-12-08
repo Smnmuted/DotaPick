@@ -9,6 +9,7 @@ Supports:
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -45,33 +46,102 @@ class StaticFrameCapture:
 
 
 class DesktopScreenCapture:
-    """Cross-platform screen capture (mss -> PIL.ImageGrab -> Wayland grim)."""
+    """Cross-platform screen capture with automatic backend fallback & caching.
+
+    Supports:
+    - KDE Plasma Wayland: `spectacle -b -n -f -o <file>`
+    - GNOME Wayland: `gnome-screenshot -f <file>`
+    - wlroots Wayland (Sway/Hyprland): `grim <file>`
+    - X11 / Windows / macOS: `mss` and `PIL.ImageGrab`
+    """
 
     def __init__(self, monitor_index: int = 1) -> None:
         self.monitor_index = monitor_index
+        self._disabled: set[str] = set()
+
+    def _run_cli_capture(self, name: str, cmd_builder) -> Optional[Image.Image]:
+        if name in self._disabled or not shutil.which(name):
+            return None
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            subprocess.run(
+                cmd_builder(str(tmp_path)),
+                check=True,
+                timeout=8,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if tmp_path.exists() and tmp_path.stat().st_size > 0:
+                with Image.open(tmp_path) as img:
+                    return img.convert("RGB")
+        except Exception:
+            self._disabled.add(name)
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+        return None
 
     def capture(self) -> Image.Image:
-        # 1. Fast path: mss (Windows / X11 / macOS)
-        try:
-            import mss  # type: ignore
+        is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+        desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
 
-            with mss.mss() as sct:
-                idx = min(self.monitor_index, len(sct.monitors) - 1)
-                raw = sct.grab(sct.monitors[idx])
-                return Image.frombytes("RGB", raw.size, raw.rgb)
-        except Exception:
-            pass
+        # 1. On X11 / Windows / macOS prefer mss (fastest)
+        if not is_wayland and "mss" not in self._disabled:
+            try:
+                import mss  # type: ignore
 
-        # 2. Wayland Linux fallback: grim
-        if shutil.which("grim"):
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tmp:
-                subprocess.run(["grim", tmp.name], check=True, timeout=5)
-                return Image.open(tmp.name).convert("RGB")
+                with mss.mss() as sct:
+                    idx = min(self.monitor_index, len(sct.monitors) - 1)
+                    raw = sct.grab(sct.monitors[idx])
+                    return Image.frombytes("RGB", raw.size, raw.rgb)
+            except Exception:
+                self._disabled.add("mss")
 
-        # 3. Pillow ImageGrab fallback (Windows / macOS / X11)
-        from PIL import ImageGrab
+        # 2. KDE Plasma Wayland: spectacle (background, silent, fullscreen)
+        if "KDE" in desktop or shutil.which("spectacle"):
+            img = self._run_cli_capture(
+                "spectacle", lambda p: ["spectacle", "-b", "-n", "-f", "-o", p]
+            )
+            if img is not None:
+                return img
 
-        return ImageGrab.grab().convert("RGB")
+        # 3. GNOME Wayland: gnome-screenshot
+        img = self._run_cli_capture("gnome-screenshot", lambda p: ["gnome-screenshot", "-f", p])
+        if img is not None:
+            return img
+
+        # 4. wlroots Wayland (Sway / Hyprland): grim
+        img = self._run_cli_capture("grim", lambda p: ["grim", p])
+        if img is not None:
+            return img
+
+        # 5. X11 fallback: mss / PIL.ImageGrab
+        if "mss" not in self._disabled:
+            try:
+                import mss  # type: ignore
+
+                with mss.mss() as sct:
+                    idx = min(self.monitor_index, len(sct.monitors) - 1)
+                    raw = sct.grab(sct.monitors[idx])
+                    return Image.frombytes("RGB", raw.size, raw.rgb)
+            except Exception:
+                self._disabled.add("mss")
+
+        if "imagegrab" not in self._disabled:
+            try:
+                from PIL import ImageGrab
+
+                return ImageGrab.grab().convert("RGB")
+            except Exception:
+                self._disabled.add("imagegrab")
+
+        raise RuntimeError(
+            "No working screen capture backend found. "
+            "On KDE Wayland install `spectacle`; on GNOME install `gnome-screenshot`; "
+            "on Sway/Hyprland install `grim`; on X11/Win/Mac install `mss`."
+        )
 
 
 def _rgb_to_hsv_np(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

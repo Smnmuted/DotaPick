@@ -75,7 +75,8 @@ def _cmd_run(args: argparse.Namespace) -> None:
 def _cmd_gsi_config(args: argparse.Namespace) -> None:
     cfg = DotaPickConfig.load(args.config)
     content = generate_gsi_config(cfg.gsi.host, cfg.gsi.port, cfg.gsi.auth_token)
-    out = Path(args.output)
+    out = Path(args.output).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(content, encoding="utf-8")
     print(f"GSI config written to: {out.resolve()}")
     print(
