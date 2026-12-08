@@ -1,0 +1,42 @@
+# DotaPick Configuration Example
+# Copy to config.yaml and set DOTAPICK_TELEGRAM_TOKEN / DOTAPICK_TELEGRAM_CHAT_ID
+# (or fill them below for local-only use; never commit secrets!)
+
+app:
+  db_path: "data/dotapick.db"
+  dry_run: false
+  poll_interval_ms: 400
+  post_accept_cooldown_sec: 12.0
+  dodge_timeout_sec: 45.0
+  region: "EU West"
+  game_mode: "All Pick Ranked"
+  role_queue: "Core"
+  party_size: 1
+
+detector:
+  # Center region of interest as normalized screen fractions (x1, y1, x2, y2)
+  roi: [0.30, 0.35, 0.70, 0.65]
+  confidence_threshold: 0.72
+  confirm_frames: 2
+  template_path: null  # Optional path to a cropped ACCEPT / ПРИНЯТЬ PNG template
+  click_delay_ms_min: 350
+  click_delay_ms_max: 900
+  click_jitter_px: 12
+
+gsi:
+  enabled: true
+  host: "127.0.0.1"
+  port: 4000
+  auth_token: "dotapick_local_token"
+
+telegram:
+  enabled: true
+  bot_token: ""      # Better: set env var DOTAPICK_TELEGRAM_TOKEN
+  chat_id: ""        # Better: set env var DOTAPICK_TELEGRAM_CHAT_ID
+  send_screenshot: true
+  poll_commands: true
+  poll_interval_sec: 2.0
+
+analytics:
+  export_dir: "reports"
+  opendota_account_id: null  # Optional Steam32 account_id for OpenDota enrichment
