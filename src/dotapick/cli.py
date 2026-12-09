@@ -61,7 +61,13 @@ def _cmd_run(args: argparse.Namespace) -> None:
         print(f"[GSI] Listening on http://{cfg.gsi.host}:{gsi_server.port}/gsi")
 
     tg.start_command_polling(watcher.handle_command)
-    tg.send_text("🚀 <b>DotaPick запущен</b> и отслеживает поиск матча.")
+    tg.send_text(
+        "🚀 <b>DotaPick запущен</b> и отслеживает поиск матча.",
+        buttons=[
+            [("⏸ Пауза", "/pause"), ("▶️ Продолжить", "/resume")],
+            [("🧠 Прогноз", "/predict"), ("📊 Статистика", "/stats")],
+        ],
+    )
 
     print("[DotaPick] Watching screen for Dota 2 ACCEPT button. Press Ctrl+C to stop.")
     try:
@@ -127,6 +133,24 @@ def _cmd_import_opendota(args: argparse.Namespace) -> None:
     print(f"Imported {count} matches from OpenDota for account_id={args.account_id}")
 
 
+def _cmd_predict(args: argparse.Namespace) -> None:
+    from dotapick.predictor import SessionPredictor
+
+    cfg = DotaPickConfig.load(args.config)
+    store = TelemetryStore(args.db or cfg.app.db_path)
+    assessment = SessionPredictor(store).assess(
+        game_index_in_session=args.game_index,
+        role_queue=args.role or cfg.app.role_queue,
+        expected_queue_sec=args.queue_sec,
+    )
+    print(f"Model: {assessment.model_type} (samples={assessment.training_samples})")
+    print(f"Predicted win probability: {assessment.predicted_win_prob:.1%}")
+    print(f"Tilt/fatigue risk: {assessment.tilt_risk} (streak={assessment.current_streak})")
+    for reason in assessment.reasons:
+        print(f"  - {reason}")
+    print(f"Recommendation: {assessment.recommendation}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dotapick",
@@ -164,6 +188,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_od.add_argument("--limit", type=int, default=30)
     p_od.add_argument("--db", default=None)
     p_od.set_defaults(func=_cmd_import_opendota)
+
+    p_pred = sub.add_parser("predict", help="Predict next-game win probability and Tilt Guard risk")
+    p_pred.add_argument("--game-index", type=int, default=1, help="Upcoming game number in session")
+    p_pred.add_argument("--role", default=None, help="Role queue (Core / Support / All Roles)")
+    p_pred.add_argument("--queue-sec", type=float, default=120.0, help="Expected queue time in seconds")
+    p_pred.add_argument("--db", default=None, help="Override SQLite DB path")
+    p_pred.set_defaults(func=_cmd_predict)
 
     return parser
 

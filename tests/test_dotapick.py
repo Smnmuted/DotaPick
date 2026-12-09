@@ -120,6 +120,9 @@ class TestWatcherFSMAndTelegram(unittest.TestCase):
             self.assertIn("возобновлено", watcher.handle_command("/resume"))
             self.assertEqual(watcher.state, WatcherState.IN_QUEUE)
             self.assertIn("Аналитика DotaPick", watcher.handle_command("/stats"))
+            self.assertIn("Прогноз и Tilt Guard", watcher.handle_command("/predict"))
+            # Inline keyboards attached to Match Found photo & Post-Game summary
+            self.assertTrue(any(kb is not None for kb in notifier.keyboards))
             watcher.end_session()
 
 
@@ -131,24 +134,25 @@ class TestGSIServer(unittest.TestCase):
         server.start()
         try:
             url = f"http://127.0.0.1:{server.port}/gsi"
-            bad_resp = httpx.post(url, json={"auth": {"token": "wrong"}})
-            self.assertEqual(bad_resp.status_code, 403)
+            with httpx.Client(trust_env=False) as client:
+                bad_resp = client.post(url, json={"auth": {"token": "wrong"}})
+                self.assertEqual(bad_resp.status_code, 403)
 
-            payload = {
-                "auth": {"token": "secret_tok"},
-                "map": {
-                    "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS",
-                    "matchid": "999123",
-                    "clock_time": 600,
-                },
-                "hero": {"name": "npc_dota_hero_invoker"},
-                "player": {"kills": 5, "deaths": 1, "assists": 4, "gpm": 540, "xpm": 620},
-            }
-            ok_resp = httpx.post(url, json=payload)
-            self.assertEqual(ok_resp.status_code, 200)
-            self.assertEqual(len(received), 1)
-            self.assertEqual(received[0].hero_name, "invoker")
-            self.assertEqual(received[0].match_id, "999123")
+                payload = {
+                    "auth": {"token": "secret_tok"},
+                    "map": {
+                        "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS",
+                        "matchid": "999123",
+                        "clock_time": 600,
+                    },
+                    "hero": {"name": "npc_dota_hero_invoker"},
+                    "player": {"kills": 5, "deaths": 1, "assists": 4, "gpm": 540, "xpm": 620},
+                }
+                ok_resp = client.post(url, json=payload)
+                self.assertEqual(ok_resp.status_code, 200)
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0].hero_name, "invoker")
+                self.assertEqual(received[0].match_id, "999123")
         finally:
             server.stop()
 
@@ -182,6 +186,50 @@ class TestAnalyticsAndReporting(unittest.TestCase):
             self.assertTrue(files["html"].exists())
             self.assertTrue(files["dataset"].exists())
             self.assertIn("<svg", files["html"].read_text(encoding="utf-8"))
+
+
+class TestPredictorAndTiltGuard(unittest.TestCase):
+    def test_heuristic_baseline_on_empty_db(self) -> None:
+        from datetime import datetime, timezone
+        from dotapick.predictor import SessionPredictor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TelemetryStore(Path(tmp) / "empty.db")
+            predictor = SessionPredictor(store)
+            # Fresh evening game -> LOW risk
+            fresh = predictor.assess(
+                game_index_in_session=1,
+                role_queue="Core",
+                now=datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(fresh.model_type, "heuristic_baseline")
+            self.assertEqual(fresh.tilt_risk, "LOW")
+
+            # Late-night 4th game -> HIGH risk
+            tired = predictor.assess(
+                game_index_in_session=4,
+                role_queue="Core",
+                now=datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc),
+            )
+            self.assertEqual(tired.tilt_risk, "HIGH")
+            self.assertLess(tired.predicted_win_prob, fresh.predicted_win_prob)
+
+    def test_logistic_regression_learns_fatigue_pattern(self) -> None:
+        from datetime import datetime, timezone
+        from dotapick.predictor import SessionPredictor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TelemetryStore(Path(tmp) / "ml.db")
+            seed_synthetic_dataset(store, n_sessions=60, seed=42)
+            predictor = SessionPredictor(store)
+            ev_now = datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc)
+
+            g1 = predictor.assess(game_index_in_session=1, role_queue="Core", now=ev_now)
+            g5 = predictor.assess(game_index_in_session=5, role_queue="Core", now=ev_now)
+            self.assertEqual(g1.model_type, "logistic_regression")
+            self.assertGreater(g1.training_samples, 50)
+            self.assertGreater(g1.predicted_win_prob, g5.predicted_win_prob)
+            self.assertIn("Прогноз и Tilt Guard", g5.format_telegram())
 
 
 if __name__ == "__main__":

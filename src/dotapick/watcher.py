@@ -98,7 +98,8 @@ class DotaPickWatcher:
                     "/status — текущее состояние и таймер поиска\n"
                     "/pause — приостановить автопринятие\n"
                     "/resume — возобновить автопринятие\n"
-                    "/stats — краткая аналитика по матчам и очередям"
+                    "/stats — краткая аналитика по матчам и очередям\n"
+                    "/predict — прогноз винрейта следующей игры и Tilt Guard"
                 )
             if cmd == "/pause":
                 self.pause()
@@ -121,6 +122,15 @@ class DotaPickWatcher:
 
                 engine = AnalyticsEngine(self.store)
                 return engine.telegram_summary()
+            if cmd == "/predict":
+                from dotapick.predictor import SessionPredictor
+
+                predictor = SessionPredictor(self.store)
+                assessment = predictor.assess(
+                    game_index_in_session=self.game_index_in_session,
+                    role_queue=self.config.app.role_queue,
+                )
+                return assessment.format_telegram()
             return "Неизвестная команда. Используйте /help."
 
     def handle_gsi_snapshot(self, snap: GSISnapshot) -> None:
@@ -170,10 +180,27 @@ class DotaPickWatcher:
                     self.game_index_in_session += 1
                     self.queue_started_at = utc_now()
                     emoji = "🏆" if result == "win" else "💀" if result == "loss" else "🏁"
-                    self.notifier.send_text(
+                    from dotapick.predictor import SessionPredictor
+
+                    assessment = SessionPredictor(self.store).assess(
+                        game_index_in_session=self.game_index_in_session,
+                        role_queue=self.config.app.role_queue,
+                    )
+                    summary_msg = (
                         f"{emoji} <b>Матч завершён ({result.upper()})</b>\n"
                         f"Герой: <b>{outcome.hero_name}</b> | K/D/A: <b>{outcome.kills}/{outcome.deaths}/{outcome.assists}</b>\n"
-                        f"GPM/XPM: <b>{outcome.gpm}/{outcome.xpm}</b> | Длительность: {outcome.duration_sec // 60} мин"
+                        f"GPM/XPM: <b>{outcome.gpm}/{outcome.xpm}</b> | Длительность: {outcome.duration_sec // 60} мин\n"
+                        f"🧠 Прогноз следующей игры: <b>{assessment.predicted_win_prob:.1%}</b> (риск тильта: <b>{assessment.tilt_risk}</b>)"
+                    )
+                    if assessment.tilt_risk == "HIGH":
+                        summary_msg += f"\n\n⚠️ <b>Tilt Guard:</b> {assessment.recommendation}"
+
+                    self.notifier.send_text(
+                        summary_msg,
+                        buttons=[
+                            [("⏸ Сделать перерыв", "/pause"), ("🧠 Подробнее", "/predict")],
+                            [("📊 Статистика", "/stats")],
+                        ],
                     )
 
     def step(self) -> DetectionResult:
@@ -265,7 +292,11 @@ class DotaPickWatcher:
                 f"🎯 Клик: <code>({actual_x}, {actual_y})</code> | Режим: {self.config.app.role_queue}"
             )
             roi_img, _, _ = self.detector.crop_roi(frame)
-            self.notifier.send_image(roi_img, caption)
+            self.notifier.send_image(
+                roi_img,
+                caption,
+                buttons=[[("⏸ Пауза", "/pause"), ("📊 Статистика", "/stats")]],
+            )
             return det
 
     def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
